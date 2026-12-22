@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chapter Tutor</title>
+<style>
+:root{font-family:system-ui,-apple-system,sans-serif;color:#182e2c;background:#f1f5f3;line-height:1.5}
+*{box-sizing:border-box}body{margin:0}main{max-width:850px;margin:40px auto;padding:0 18px}
+header{margin-bottom:22px}h1{font-size:30px;letter-spacing:-1px;margin:0}header p{margin:4px 0;color:#62736e}
+.panel{background:white;border:1px solid #d6e0dc;border-radius:14px;padding:18px;margin-bottom:16px}
+label{font-weight:600;display:block;margin-bottom:8px}.line{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+button{border:none;border-radius:9px;padding:11px 18px;color:white;background:#176359;font:inherit;font-weight:600;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}input{font:inherit}input[type=file]{max-width:100%}
+#status{color:#526d65;font-size:14px;min-height:21px;margin-top:10px}
+#log{min-height:260px;max-height:57vh;overflow:auto;display:flex;flex-direction:column;gap:12px;padding:6px}
+.message{padding:12px 16px;border-radius:12px;max-width:90%;white-space:pre-wrap;overflow-wrap:anywhere}
+.user{background:#d9f0e7;align-self:flex-end}.tutor{background:#f3f6f4;align-self:flex-start}
+.message strong{display:block;font-size:12px;color:#46655d;margin-bottom:4px}
+.message img{display:block;max-width:100%;max-height:290px;object-fit:contain;margin-top:12px;border-radius:6px;background:white}
+figure{margin:0}figcaption,details,.muted{color:#586d66;font-size:13px}summary{cursor:pointer;margin-top:8px}
+details p{font-size:12px;white-space:pre-wrap}.error{color:#9b2727!important}
+#question{flex:1;min-width:160px;padding:11px;border:1px solid #c5d4cf;border-radius:9px}
+#ask{display:flex;gap:8px;margin-top:14px}
+@media(max-width:500px){main{margin:22px auto}.panel{padding:14px}.message{max-width:96%}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Chapter Tutor</h1>
+    <p>Upload a chapter, ask questions, and learn with source-backed explanations.</p>
+  </header>
+  <section class="panel" aria-label="Upload chapter">
+    <label for="pdf">Chapter PDF</label>
+    <div class="line">
+      <input type="file" id="pdf" accept=".pdf,application/pdf">
+      <button id="upload" type="button">Upload</button>
+    </div>
+    <div id="status" role="status" aria-live="polite">Choose your chapter PDF (up to 20 MB).</div>
+  </section>
+  <section class="panel" aria-label="Chat">
+    <div id="log" role="log" aria-live="polite">
+      <div class="message tutor"><strong>Tutor</strong>Upload a chapter to begin. Ask a stand-alone question in English.</div>
+    </div>
+    <form id="ask">
+      <input id="question" aria-label="Your question" placeholder="Ask about your chapter..." maxlength="500" autocomplete="off" disabled required>
+      <button id="send" disabled>Send</button>
+    </form>
+    <p class="muted">Answers may be imperfect. Expand the cited excerpts to check the evidence.</p>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let topic = null, busy = false;
+function status(message, error=false) {
+  $("status").textContent = message;
+  $("status").classList.toggle("error",error);
+}
+function controls() {
+  $("pdf").disabled = $("upload").disabled = busy;
+  $("question").disabled = $("send").disabled = busy || !topic;
+}
+function message(who, content, type) {
+  const node = document.createElement("div");
+  node.className = "message " + type;
+  const title = document.createElement("strong"); title.textContent = who;
+  const body = document.createElement("div"); body.textContent = content;
+  node.append(title,body); $("log").append(node);
+  $("log").scrollTop = $("log").scrollHeight;
+  return {node,body};
+}
+async function responseJSON(response) {
+  let data;
+  try { data = await response.json(); }
+  catch (_) { throw new Error("Server returned an unreadable response."); }
+  if (!response.ok) {
+    let detail = data.detail;
+    if (Array.isArray(detail)) detail = detail.map(x => x.msg).join("; ");
+    throw new Error(typeof detail === "string" ? detail : "Request failed ("+response.status+").");
+  }
+  return data;
+}
+$("upload").onclick = async () => {
+  if (busy) return;
+  const file = $("pdf").files[0];
+  if (!file) { status("Choose a PDF first.",true); return; }
+  if (file.size > 20*1024*1024) { status("Choose a PDF smaller than 20 MB.",true); return; }
+  busy = true; topic = null; controls();
+  status("Reading and embedding your chapter…");
+  const form = new FormData(); form.append("file",file);
+  try {
+    const data = await responseJSON(await fetch("/upload",{method:"POST",body:form}));
+    topic = data.topicId;
+    $("log").replaceChildren();
+    message("Tutor","Chapter ready. What would you like to understand?","tutor");
+    status(data.filename+" · "+data.pages+" pages · "+data.chunks+" chunks"+(data.hasImages?" · Sound diagrams available":" · Text-only chapter"));
+  } catch (err) { status(err.message,true); }
+  finally { busy = false; controls(); if(topic) $("question").focus(); }
+};
+$("ask").onsubmit = async event => {
+  event.preventDefault();
+  const question = $("question").value.trim();
+  if (busy || !topic || question.length < 2) return;
+  busy = true; controls(); $("question").value = "";
+  const currentTopic = topic;
+  message("You",question,"user");
+  const reply = message("Tutor","Thinking…","tutor");
+  try {
+    const data = await responseJSON(await fetch("/chat",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({topicId:currentTopic,question})
+    }));
+    reply.body.textContent = data.answer;
+    if (data.image && data.image.url.startsWith("/static/images/")) {
+      const figure = document.createElement("figure");
+      const img = document.createElement("img"); img.src = data.image.url; img.alt = data.image.title;
+      const caption = document.createElement("figcaption"); caption.textContent = data.image.title;
+      figure.append(img,caption); reply.node.append(figure);
+    }
+    if (data.sources && data.sources.length) {
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      const pages = [...new Set(data.sources.flatMap(s=>s.pages))].sort((a,b)=>a-b);
+      summary.textContent = "PDF pages "+pages.join(", ")+" — view retrieved evidence";
+      details.append(summary);
+      for (const source of data.sources) {
+        const p = document.createElement("p");
+        p.textContent = source.chunk+" · p. "+source.pages.join(", ")+" · "+source.section+"\n"+source.excerpt;
+        details.append(p);
+      }
+      reply.node.append(details);
+    }
+  } catch (err) {
+    reply.body.textContent = err.message; reply.body.classList.add("error");
+  } finally {
+    busy = false; controls(); $("log").scrollTop = $("log").scrollHeight; $("question").focus();
+  }
+};
+controls();
+</script>
+</body>
+</html>
